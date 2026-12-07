@@ -83,6 +83,13 @@ function TabsNavigator() {
           }}
         />
         <Tabs.Screen
+          name="notas"
+          options={{
+            title: "Notas",
+            tabBarIcon: ({ color, size }) => <Ionicons name="document-text" size={size} color={color} />,
+          }}
+        />
+        <Tabs.Screen
           name="perfil"
           options={{
             title: "Perfil",
