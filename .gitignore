@@ -52,3 +52,5 @@ supabase/.temp/
 
 # IDE
 .idea/
+
+.vercel
