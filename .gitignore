@@ -47,8 +47,6 @@ example
 .env*
 !.env.example
 
-# Supabase CLI
-supabase/.temp/
 
 # IDE
 .idea/
