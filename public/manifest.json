@@ -1,7 +1,7 @@
 {
-  "name": "Gym Tracker",
-  "short_name": "Gym",
-  "description": "Acompanhe seus treinos e dieta",
+  "name": "Vitalia",
+  "short_name": "Vitalia",
+  "description": "Acompanhe seus treinos, sua evolução e sua hidratação",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

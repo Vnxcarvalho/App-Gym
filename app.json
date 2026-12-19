@@ -1,11 +1,11 @@
 {
   "expo": {
-    "name": "Gym Tracker",
-    "slug": "gym-tracker",
+    "name": "Vitalia",
+    "slug": "vitalia",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
-    "scheme": "gymtracker",
+    "scheme": "vitalia",
     "userInterfaceStyle": "dark",
     "backgroundColor": "#0E0E10",
     "ios": {
