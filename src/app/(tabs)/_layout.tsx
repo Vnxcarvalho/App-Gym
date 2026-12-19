@@ -76,6 +76,13 @@ function TabsNavigator() {
           }}
         />
         <Tabs.Screen
+          name="agua"
+          options={{
+            title: "Água",
+            tabBarIcon: ({ color, size }) => <Ionicons name="water" size={size} color={color} />,
+          }}
+        />
+        <Tabs.Screen
           name="evolucao"
           options={{
             title: "Evolução",

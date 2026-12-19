@@ -1,6 +1,20 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
-import type { Session } from "@supabase/supabase-js";
-import { supabase } from "../lib/supabase";
+import {
+  onAuthStateChanged,
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+  signOut as firebaseSignOut,
+  updateProfile as updateAuthProfile,
+} from "firebase/auth";
+import { auth } from "../lib/firebase";
+import { createOwnProfile } from "../lib/profileApi";
+import { authErrorMessage } from "../lib/authErrors";
+
+// Mantém o mesmo formato que o app usava com o Supabase (session.user.id /
+// session.user.email) pra não precisar mexer em todas as telas.
+export type Session = {
+  user: { id: string; email: string | null };
+};
 
 type AuthContextValue = {
   session: Session | null;
@@ -17,34 +31,36 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => {
-      setSession(data.session);
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setSession(user ? { user: { id: user.uid, email: user.email } } : null);
       setLoading(false);
     });
-
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, newSession) => {
-      setSession(newSession);
-    });
-
-    return () => listener.subscription.unsubscribe();
+    return unsubscribe;
   }, []);
 
   async function signIn(email: string, password: string) {
-    const { error } = await supabase.auth.signInWithPassword({ email, password });
-    return { error: error?.message ?? null };
+    try {
+      await signInWithEmailAndPassword(auth, email, password);
+      return { error: null };
+    } catch (err) {
+      return { error: authErrorMessage(err) };
+    }
   }
 
   async function signUp(email: string, password: string, name: string) {
-    const { error } = await supabase.auth.signUp({
-      email,
-      password,
-      options: { data: { name } },
-    });
-    return { error: error?.message ?? null };
+    try {
+      const { user } = await createUserWithEmailAndPassword(auth, email, password);
+      await updateAuthProfile(user, { displayName: name });
+      // Equivale ao trigger handle_new_user do Supabase: cria o perfil do usuário.
+      await createOwnProfile(user.uid, name);
+      return { error: null };
+    } catch (err) {
+      return { error: authErrorMessage(err) };
+    }
   }
 
   async function signOut() {
-    await supabase.auth.signOut();
+    await firebaseSignOut(auth);
   }
 
   return (

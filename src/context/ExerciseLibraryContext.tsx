@@ -13,8 +13,8 @@ type ExerciseLibraryContextValue = {
 
 const ExerciseLibraryContext = createContext<ExerciseLibraryContextValue | undefined>(undefined);
 
-// Carrega do Supabase (exercises.user_id = null → sistema, + exercícios criados por
-// qualquer usuário, visíveis a todos via a policy de biblioteca compartilhada).
+// Carrega do Firestore (exercises com userId = null → sistema, + exercícios criados por
+// qualquer usuário, visíveis a todos pela regra de biblioteca compartilhada).
 // Começa com o catálogo local só pra não piscar lista vazia enquanto busca.
 export function ExerciseLibraryProvider({ children }: { children: React.ReactNode }) {
   const { session } = useAuth();

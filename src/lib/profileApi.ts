@@ -1,4 +1,37 @@
-import { supabase } from "./supabase";
+import { initializeApp, deleteApp } from "firebase/app";
+import {
+  getAuth,
+  createUserWithEmailAndPassword,
+  inMemoryPersistence,
+  setPersistence,
+  signOut,
+  updateProfile as updateAuthProfile,
+} from "firebase/auth";
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  setDoc,
+  updateDoc,
+  writeBatch,
+} from "firebase/firestore";
+import { db, firebaseConfig } from "./firebase";
+import { authErrorMessage } from "./authErrors";
+
+// ---------------------------------------------------------
+// Modelo no Firestore
+//
+// profiles/{uid}                     → perfil (name, role, avatarUrl, waterGoalMl…)
+// profiles/{uid}/workouts/{id}       → treinos (ver workoutsApi)
+// profiles/{uid}/sessions/{id}       → sessões executadas + séries (ver sessionsApi)
+// profiles/{uid}/water_logs/{id}     → registros de água (ver waterApi)
+// exercises/{id}                     → biblioteca compartilhada de exercícios
+//
+// Acesso controlado por firestore.rules: cada usuário lê/escreve só a própria
+// árvore; quem tem role = "admin" lê/escreve a de todos.
+// ---------------------------------------------------------
 
 export type Profile = {
   id: string;
@@ -8,27 +41,39 @@ export type Profile = {
   createdAt: string;
 };
 
-const SELECT_FIELDS = "id, name, role, avatar_url, created_at";
+export const profileRef = (userId: string) => doc(db, "profiles", userId);
 
-function mapRow(data: any): Profile {
+function mapProfile(id: string, data: any): Profile {
   return {
-    id: data.id,
-    name: data.name,
-    role: data.role,
-    avatarUrl: data.avatar_url,
-    createdAt: data.created_at,
+    id,
+    name: data?.name ?? "Usuário",
+    role: data?.role === "admin" ? "admin" : "user",
+    avatarUrl: data?.avatarUrl ?? null,
+    createdAt: data?.createdAt ?? new Date(0).toISOString(),
   };
 }
 
-export async function fetchProfile(userId: string): Promise<Profile> {
-  const { data, error } = await supabase
-    .from("profiles")
-    .select(SELECT_FIELDS)
-    .eq("id", userId)
-    .single();
+// Cria o perfil do próprio usuário logo após o cadastro (role sempre "user";
+// as regras recusam qualquer outro valor vindo do cliente).
+export async function createOwnProfile(userId: string, name: string): Promise<void> {
+  const now = new Date().toISOString();
+  await setDoc(profileRef(userId), {
+    name: name || "Usuário",
+    role: "user",
+    avatarUrl: null,
+    createdAt: now,
+    updatedAt: now,
+  });
+}
 
-  if (error) throw error;
-  return mapRow(data);
+export async function fetchProfile(userId: string): Promise<Profile> {
+  const snap = await getDoc(profileRef(userId));
+  if (!snap.exists()) {
+    // Conta criada sem perfil (ex: cadastro interrompido) — cria na hora.
+    await createOwnProfile(userId, "Usuário");
+    return fetchProfile(userId);
+  }
+  return mapProfile(snap.id, snap.data());
 }
 
 export async function updateProfile(
@@ -38,94 +83,119 @@ export async function updateProfile(
     avatarUrl?: string | null;
   }
 ): Promise<void> {
-  const payload: Record<string, unknown> = {};
+  const payload: Record<string, unknown> = { updatedAt: new Date().toISOString() };
   if (patch.name !== undefined) payload.name = patch.name;
-  if (patch.avatarUrl !== undefined) payload.avatar_url = patch.avatarUrl;
-
-  const { error } = await supabase.from("profiles").update(payload).eq("id", userId);
-  if (error) throw error;
+  if (patch.avatarUrl !== undefined) payload.avatarUrl = patch.avatarUrl;
+  await updateDoc(profileRef(userId), payload);
 }
 
-// Sobrescreve sempre o mesmo arquivo (<user_id>/avatar.<ext>) — assim não
-// acumula lixo no bucket a cada troca de foto. O "?v=" no final da URL salva
-// no perfil é só cache-busting: sem ele, Image (RN/web) reusaria o cache
-// antigo mesmo depois do arquivo ser substituído.
+// O projeto está no plano Spark (sem Cloud Storage), então a foto vai direto no
+// documento do perfil como data URL. O AvatarEditModal já entrega um JPEG
+// 512x512 comprimido (~50–150 KB), bem abaixo do limite de 1 MiB por documento.
+const MAX_AVATAR_BYTES = 700 * 1024;
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => resolve(reader.result as string);
+    reader.onerror = () => reject(reader.error ?? new Error("Falha ao ler a imagem."));
+    reader.readAsDataURL(blob);
+  });
+}
+
 export async function uploadAvatar(
   userId: string,
   uri: string,
   contentType: string
 ): Promise<string> {
-  const ext = contentType.split("/")[1] || "jpg";
-  const path = `${userId}/avatar.${ext}`;
+  let dataUrl: string;
+  if (uri.startsWith("data:")) {
+    dataUrl = uri;
+  } else {
+    const response = await fetch(uri);
+    const blob = await response.blob();
+    dataUrl = await blobToDataUrl(blob);
+  }
 
-  const response = await fetch(uri);
-  const blob = await response.blob();
+  // Alguns blobs vêm sem tipo (ex: application/octet-stream) — força o informado.
+  dataUrl = dataUrl.replace(/^data:[^;]*;/, `data:${contentType || "image/jpeg"};`);
 
-  const { error: uploadError } = await supabase.storage
-    .from("avatars")
-    .upload(path, blob, { contentType, upsert: true });
-  if (uploadError) throw uploadError;
+  if (dataUrl.length > MAX_AVATAR_BYTES) {
+    throw new Error("A imagem ficou grande demais. Tente recortar ou escolher outra foto.");
+  }
 
-  const { data } = supabase.storage.from("avatars").getPublicUrl(path);
-  const publicUrl = `${data.publicUrl}?v=${Date.now()}`;
-
-  await updateProfile(userId, { avatarUrl: publicUrl });
-  return publicUrl;
+  await updateProfile(userId, { avatarUrl: dataUrl });
+  return dataUrl;
 }
 
-export async function removeAvatar(userId: string, currentAvatarUrl: string): Promise<void> {
-  const path = currentAvatarUrl.split("/avatars/")[1]?.split("?")[0];
-  if (path) {
-    await supabase.storage.from("avatars").remove([path]);
-  }
+export async function removeAvatar(userId: string, _currentAvatarUrl: string): Promise<void> {
   await updateProfile(userId, { avatarUrl: null });
 }
 
-// Só retorna resultado não-vazio pra quem tem role = 'admin' (RLS) — usado
-// pelo painel admin pra listar todos os usuários do app.
+// Só funciona pra quem tem role = "admin" (regras do Firestore) — usado pelo
+// painel admin pra listar todos os usuários do app.
 export async function fetchAllProfiles(): Promise<Profile[]> {
-  const { data, error } = await supabase
-    .from("profiles")
-    .select(SELECT_FIELDS)
-    .order("name", { ascending: true });
-
-  if (error) throw error;
-  return (data ?? []).map(mapRow);
+  const snap = await getDocs(collection(db, "profiles"));
+  return snap.docs
+    .map((d) => mapProfile(d.id, d.data()))
+    .sort((a, b) => a.name.localeCompare(b.name, "pt-BR"));
 }
 
-// Cadastra a conta do aluno com uma senha provisória definida pelo staff —
-// roda numa Edge Function porque criar usuário direto exige a service role
-// key, que nunca pode ficar no app cliente.
+// Cadastra a conta do aluno com uma senha provisória definida pelo staff.
+// Sem Cloud Functions (plano Spark), a conta é criada numa SEGUNDA instância do
+// Firebase Auth em memória — assim o admin continua logado na instância
+// principal. O perfil é gravado pelo admin (as regras só deixam admin criar
+// perfil de outra pessoa).
 export async function createStudent(
   name: string,
   email: string,
   password: string
 ): Promise<{ id: string }> {
-  const { data, error } = await supabase.functions.invoke("create-student", {
-    body: { name, email, password },
-  });
+  const secondaryApp = initializeApp(firebaseConfig, `create-student-${Date.now()}`);
+  try {
+    const secondaryAuth = getAuth(secondaryApp);
+    await setPersistence(secondaryAuth, inMemoryPersistence);
 
-  if (error) {
-    let message = error.message;
-    const context: Response | undefined = (error as any).context;
-    if (context) {
-      try {
-        const body = await context.clone().json();
-        if (body?.error) message = body.error;
-      } catch {
-        // resposta sem corpo JSON — mantém a mensagem padrão do erro
-      }
+    let uid: string;
+    try {
+      const { user } = await createUserWithEmailAndPassword(secondaryAuth, email, password);
+      await updateAuthProfile(user, { displayName: name });
+      uid = user.uid;
+    } catch (err) {
+      throw new Error(authErrorMessage(err));
     }
-    throw new Error(message);
-  }
 
-  return data;
+    const now = new Date().toISOString();
+    await setDoc(profileRef(uid), {
+      name,
+      role: "user",
+      avatarUrl: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await signOut(secondaryAuth);
+    return { id: uid };
+  } finally {
+    await deleteApp(secondaryApp);
+  }
 }
 
-// Apaga o perfil (só admin, via RLS) — cascade apaga os treinos e o histórico
-// do usuário junto. NÃO apaga a credencial de login no Supabase Auth
-// (isso exigiria a service role key, que nunca deve rodar no cliente).
+async function deleteCollection(userId: string, name: string): Promise<void> {
+  const snap = await getDocs(collection(db, "profiles", userId, name));
+  for (let i = 0; i < snap.docs.length; i += 450) {
+    const batch = writeBatch(db);
+    snap.docs.slice(i, i + 450).forEach((d) => batch.delete(d.ref));
+    await batch.commit();
+  }
+}
+
+// Apaga o perfil (só admin, via regras) e toda a árvore de dados do usuário
+// (treinos, sessões, água). NÃO apaga a credencial de login no Firebase Auth —
+// isso exige o Admin SDK (servidor). Remova o login em Authentication > Users.
 export async function deleteProfile(userId: string): Promise<void> {
-  const { error } = await supabase.from("profiles").delete().eq("id", userId);
-  if (error) throw error;
+  await deleteCollection(userId, "workouts");
+  await deleteCollection(userId, "sessions");
+  await deleteCollection(userId, "water_logs");
+  await deleteDoc(profileRef(userId));
 }

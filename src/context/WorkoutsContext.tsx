@@ -15,9 +15,9 @@ type WorkoutsContextValue = {
 
 const WorkoutsContext = createContext<WorkoutsContextValue | undefined>(undefined);
 
-// Carrega os treinos do usuário logado do Supabase (workouts + workout_days +
-// workout_exercises). Toda escrita reconsulta a lista inteira depois — mais simples
-// e robusto do que reconciliar ids localmente.
+// Carrega os treinos do usuário (profiles/{uid}/workouts no Firestore).
+// Toda escrita reconsulta a lista inteira depois — mais simples e robusto do que
+// reconciliar ids localmente.
 export function WorkoutsProvider({ children }: { children: React.ReactNode }) {
   const { effectiveUserId } = useAdmin();
   const [workouts, setWorkouts] = useState<WorkoutDraft[]>([]);
@@ -66,7 +66,8 @@ export function WorkoutsProvider({ children }: { children: React.ReactNode }) {
   }
 
   async function deleteWorkout(id: string) {
-    await deleteWorkoutRemote(id);
+    if (!effectiveUserId) throw new Error("Sem usuário selecionado");
+    await deleteWorkoutRemote(effectiveUserId, id);
     await refetch();
   }
 

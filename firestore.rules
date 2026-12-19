@@ -1,0 +1,75 @@
+rules_version = '2';
+
+// Regras do Vitalia (substituem as policies RLS do Supabase).
+//
+// profiles/{uid}                  → dono ou admin
+// profiles/{uid}/workouts|sessions|water_logs/{id} → dono ou admin
+// exercises/{id}                  → biblioteca compartilhada (leitura p/ todo logado)
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/profiles/$(request.auth.uid))
+        && get(/databases/$(database)/documents/profiles/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    function isOwner(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    // Avatar salvo como data URL no próprio perfil (plano Spark, sem Storage).
+    function validAvatar(data) {
+      return !('avatarUrl' in data)
+        || data.avatarUrl == null
+        || (data.avatarUrl is string && data.avatarUrl.size() < 900000);
+    }
+
+    match /profiles/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+
+      // Cadastro: o próprio usuário cria o perfil sempre como "user".
+      // Admin cria perfis de alunos (CreateStudentModal).
+      allow create: if validAvatar(request.resource.data) && (
+        (isOwner(uid) && request.resource.data.role == 'user') || isAdmin()
+      );
+
+      // O dono edita o perfil mas não pode mudar o próprio papel.
+      allow update: if validAvatar(request.resource.data) && (
+        isAdmin() || (
+          isOwner(uid)
+          && request.resource.data.get('role', 'user') == resource.data.get('role', 'user')
+        )
+      );
+
+      // Admin não apaga o próprio perfil (evita ficar sem nenhum admin).
+      allow delete: if isAdmin() && request.auth.uid != uid;
+
+      match /{sub}/{docId} {
+        allow read, write: if (sub in ['workouts', 'sessions', 'water_logs'])
+          && (isOwner(uid) || isAdmin());
+      }
+    }
+
+    match /exercises/{exerciseId} {
+      allow read: if signedIn();
+
+      // Exercício próprio, ou semente do catálogo de sistema (id "sys-...").
+      allow create: if signedIn() && (
+        request.resource.data.userId == request.auth.uid
+        || (request.resource.data.userId == null && exerciseId.matches('sys-.*'))
+        || isAdmin()
+      );
+
+      allow update: if isAdmin() || (signedIn() && resource.data.userId == request.auth.uid);
+
+      // Dono, admin, ou qualquer logado para exercícios de sistema (corrigir o catálogo).
+      allow delete: if isAdmin()
+        || (signedIn() && (resource.data.userId == request.auth.uid || resource.data.userId == null));
+    }
+  }
+}
