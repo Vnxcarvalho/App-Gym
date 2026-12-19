@@ -13,6 +13,12 @@ import PullIndicator from "../components/PullIndicator";
 import { Alert } from "../lib/alert";
 import { fetchAllProfiles, deleteProfile, Profile } from "../lib/profileApi";
 import { fetchWorkoutCountsByUser } from "../lib/workoutsApi";
+
+async function loadUsersWithCounts(): Promise<[Profile[], Record<string, number>]> {
+  const profiles = await fetchAllProfiles();
+  const counts = await fetchWorkoutCountsByUser(profiles.map((p) => p.id));
+  return [profiles, counts];
+}
 import CreateStudentModal from "../components/CreateStudentModal";
 
 function getInitial(name: string) {
@@ -36,7 +42,7 @@ export default function AdminScreen() {
       return;
     }
     let cancelled = false;
-    Promise.all([fetchAllProfiles(), fetchWorkoutCountsByUser()])
+    loadUsersWithCounts()
       .then(([profiles, counts]) => {
         if (!cancelled) {
           setUsers(profiles);
@@ -56,7 +62,7 @@ export default function AdminScreen() {
   }, [isAdmin]);
 
   async function handleRefresh() {
-    const [profiles, counts] = await Promise.all([fetchAllProfiles(), fetchWorkoutCountsByUser()]);
+    const [profiles, counts] = await loadUsersWithCounts();
     setUsers(profiles);
     setWorkoutCounts(counts);
   }

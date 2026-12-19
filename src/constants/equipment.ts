@@ -1,4 +1,4 @@
-// Espelha o enum equipment_type do schema (supabase/migrations) — o valor
+// Valores de equipamento salvos em exercises.equipment (Firestore) — o valor
 // salvo é sempre a chave em inglês, a tradução é só de exibição.
 export const EQUIPMENT_LABELS: Record<string, string> = {
   barbell: "Barra",

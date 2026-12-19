@@ -1,7 +1,8 @@
-import { supabase } from "./supabase";
+import { fetchAllSessions } from "./sessionsApi";
+import { fetchWorkouts } from "./workoutsApi";
 
 // ---------------------------------------------------------
-// Progressão de carga (workout_sessions + session_sets)
+// Progressão de carga (profiles/{uid}/sessions)
 //
 // Para cada exercício, agrega as séries realmente executadas em janelas de
 // 7 dias (segunda a domingo). O ponto de cada semana é o "top set" — a maior
@@ -39,37 +40,27 @@ function toIsoDate(d: Date): string {
   ).padStart(2, "0")}`;
 }
 
-type SessionRow = {
-  started_at: string;
-  session_sets:
-    | {
-        weight_kg: number | string;
-        reps: number;
-        workout_exercises: {
-          exercise_id: string;
-          exercises: { id: string; name: string; muscle_group: string } | null;
-        } | null;
-      }[]
-    | null;
-};
+// Resolve a identidade do exercício de cada série: as séries novas já gravam
+// exerciseId/nome/grupo; as antigas (ou sem esses campos) são resolvidas pelo
+// workoutExerciseId nos treinos atuais do usuário.
+type ExerciseIdentity = { id: string; name: string; muscle_group: string };
 
 export async function fetchLoadProgression(userId: string): Promise<ExerciseProgression[]> {
-  const { data, error } = await supabase
-    .from("workout_sessions")
-    .select(
-      `
-      started_at,
-      session_sets (
-        weight_kg, reps,
-        workout_exercises ( exercise_id, exercises ( id, name, muscle_group ) )
-      )
-    `
-    )
-    .eq("user_id", userId) // explícito: RLS deixa o admin ver todos, o filtro escolhe QUAL usuário
-    .not("finished_at", "is", null)
-    .order("started_at", { ascending: true });
+  const [sessions, workouts] = await Promise.all([
+    fetchAllSessions(userId),
+    fetchWorkouts(userId).catch(() => []),
+  ]);
 
-  if (error) throw error;
+  const byWorkoutExercise = new Map<string, ExerciseIdentity>();
+  for (const w of workouts) {
+    for (const ex of w.exercises) {
+      byWorkoutExercise.set(ex.id, { id: ex.exerciseId, name: ex.name, muscle_group: ex.muscleGroup });
+    }
+  }
+
+  const finished = sessions
+    .filter((s) => s.finishedAt !== null)
+    .sort((a, b) => a.startedAt.localeCompare(b.startedAt));
 
   type Accum = {
     name: string;
@@ -87,17 +78,24 @@ export async function fetchLoadProgression(userId: string): Promise<ExerciseProg
 
   const byExercise = new Map<string, Accum>();
 
-  for (const session of (data ?? []) as unknown as SessionRow[]) {
-    const weekStart = isoWeekStart(new Date(session.started_at));
+  for (const session of finished) {
+    const weekStart = isoWeekStart(new Date(session.startedAt));
     const weekKey = weekStart.getTime();
     const weekIso = toIsoDate(weekStart);
-    const sessionDay = session.started_at.slice(0, 10);
+    const sessionDay = session.startedAt.slice(0, 10);
 
-    for (const set of session.session_sets ?? []) {
-      const exercise = set.workout_exercises?.exercises;
+    for (const set of Object.values(session.sets)) {
+      const exercise: ExerciseIdentity | undefined = set.exerciseId
+        ? {
+            id: set.exerciseId,
+            name: set.exerciseName ?? byWorkoutExercise.get(set.workoutExerciseId)?.name ?? "",
+            muscle_group:
+              set.muscleGroup ?? byWorkoutExercise.get(set.workoutExerciseId)?.muscle_group ?? "",
+          }
+        : byWorkoutExercise.get(set.workoutExerciseId);
       if (!exercise) continue;
 
-      const weightKg = Number(set.weight_kg);
+      const weightKg = Number(set.weightKg);
       if (!Number.isFinite(weightKg) || weightKg <= 0) continue;
 
       let entry = byExercise.get(exercise.id);

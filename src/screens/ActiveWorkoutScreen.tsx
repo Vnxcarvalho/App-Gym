@@ -161,7 +161,7 @@ export default function ActiveWorkoutScreen() {
     (async () => {
       try {
         const openSession = await getOrCreateOpenSession(effectiveUserId, workout.id!);
-        const sessionSets = await fetchSessionSets(openSession.id);
+        const sessionSets = await fetchSessionSets(effectiveUserId, openSession.id);
         let lastSets: SessionSetRow[] = [];
         try {
           lastSets = await fetchLastFinishedSessionSets(effectiveUserId, workout.id!);
@@ -215,7 +215,7 @@ export default function ActiveWorkoutScreen() {
   }
 
   async function toggleSetCompleted(exercise: SessionExercise, set: ExerciseSet) {
-    if (!session) return;
+    if (!session || !effectiveUserId) return;
 
     if (!set.completed) {
       if (!set.weightKg || !set.reps) {
@@ -224,11 +224,13 @@ export default function ActiveWorkoutScreen() {
       }
       try {
         const sessionSetId = await addSessionSet(
+          effectiveUserId,
           session.id,
           exercise.workoutExerciseId,
           set.setNumber,
           Number(set.weightKg),
-          Number(set.reps)
+          Number(set.reps),
+          { exerciseId: exercise.exerciseId, name: exercise.name, muscleGroup: exercise.muscleGroup }
         );
         updateSet(exercise.workoutExerciseId, set.id, { completed: true, sessionSetId });
       } catch (err: any) {
@@ -236,7 +238,7 @@ export default function ActiveWorkoutScreen() {
       }
     } else {
       try {
-        if (set.sessionSetId) await removeSessionSet(set.sessionSetId);
+        if (set.sessionSetId) await removeSessionSet(effectiveUserId, session.id, set.sessionSetId);
         updateSet(exercise.workoutExerciseId, set.id, { completed: false, sessionSetId: null });
       } catch (err: any) {
         Alert.alert("Não foi possível desfazer a série", err.message ?? "Tente novamente.");
@@ -268,13 +270,13 @@ export default function ActiveWorkoutScreen() {
   }
 
   async function handleFinish() {
-    if (!session) return;
+    if (!session || !effectiveUserId) return;
     if (completedSets === 0) {
       Alert.alert("Nenhuma série registrada", "Conclua ao menos uma série antes de finalizar.");
       return;
     }
     try {
-      await finishSession(session.id);
+      await finishSession(effectiveUserId, session.id);
     } catch (err: any) {
       Alert.alert("Não foi possível finalizar o treino", err.message ?? "Tente novamente.");
       return;
@@ -291,9 +293,9 @@ export default function ActiveWorkoutScreen() {
         text: "Descartar",
         style: "destructive",
         onPress: async () => {
-          if (session) {
+          if (session && effectiveUserId) {
             try {
-              await discardSession(session.id);
+              await discardSession(effectiveUserId, session.id);
             } catch (err: any) {
               Alert.alert("Não foi possível descartar", err.message ?? "Tente novamente.");
               return;
